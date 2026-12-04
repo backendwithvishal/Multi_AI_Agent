@@ -88,18 +88,30 @@ def create_mcp_client() -> MultiServerMCPClient:
     aviation_key = os.getenv("AVIATION_STACK_API_KEY") or os.getenv("AVIATIONSTACK_API_KEY", "")
     weather_key = os.getenv("OPENWEATHER_API_KEY", "")
 
+    aviation_bin = shutil.which("aviationstack-mcp")
+    aviation_server = (
+        {
+            "transport": "stdio",
+            "command": aviation_bin,
+            "args": [],
+            "env": _subprocess_env(AVIATION_STACK_API_KEY=aviation_key),
+        }
+        if aviation_bin
+        else {
+            "transport": "stdio",
+            "command": UVX_COMMAND,
+            "args": ["aviationstack-mcp"],
+            "env": _subprocess_env(AVIATION_STACK_API_KEY=aviation_key),
+        }
+    )
+
     return MultiServerMCPClient(
         {
             "tavily": {
                 "transport": "streamable_http",
                 "url": f"https://mcp.tavily.com/mcp/?tavilyApiKey={tavily_key}",
             },
-            "aviationstack": {
-                "transport": "stdio",
-                "command": UVX_COMMAND,
-                "args": ["aviationstack-mcp"],
-                "env": _subprocess_env(AVIATION_STACK_API_KEY=aviation_key),
-            },
+            "aviationstack": aviation_server,
             "weather": {
                 "transport": "stdio",
                 "command": sys.executable,

@@ -15,6 +15,7 @@ from importlib.metadata import PackageNotFoundError
 from importlib.metadata import version as _pkg_version
 from pathlib import Path
 from typing import List, Optional, Union
+from urllib.parse import quote, quote_plus
 
 from dotenv import load_dotenv
 from pydantic import Field, field_validator
@@ -184,6 +185,8 @@ class Settings(BaseSettings):
     # Datastore URLs & Credentials
     DATABASE_URL: Optional[str] = None
     REDIS_URL: Optional[str] = None
+    POSTGRES_HOST: Optional[str] = None
+    POSTGRES_PORT: int = 5432
     POSTGRES_USER: str = "postgres"
     POSTGRES_PASSWORD: str = "postgres"
     POSTGRES_DB: str = "tripmate_db"
@@ -338,6 +341,20 @@ class Settings(BaseSettings):
         # Datastores
         if not self.DATABASE_URL:
             self.DATABASE_URL = _parse_str("DATABASE_URL") or None
+        if not self.POSTGRES_HOST:
+            self.POSTGRES_HOST = _parse_str("POSTGRES_HOST") or None
+        if "POSTGRES_PORT" in os.environ:
+            self.POSTGRES_PORT = _parse_int("POSTGRES_PORT", self.POSTGRES_PORT)
+        if self.POSTGRES_HOST and self.POSTGRES_USER and self.POSTGRES_DB:
+            # Build or re-encode URL when POSTGRES_HOST is explicitly set (e.g. Docker Compose)
+            # so passwords containing '@', ':', '/', '#', '%', etc. are safely percent-encoded.
+            raw_pwd = self.POSTGRES_PASSWORD or ""
+            raw_pair = f":{raw_pwd}@{self.POSTGRES_HOST}"
+            if not self.DATABASE_URL or (raw_pwd and raw_pair in self.DATABASE_URL):
+                self.DATABASE_URL = (
+                    f"postgresql://{quote_plus(self.POSTGRES_USER)}:{quote_plus(raw_pwd)}"
+                    f"@{self.POSTGRES_HOST}:{self.POSTGRES_PORT}/{quote(self.POSTGRES_DB, safe='')}"
+                )
         if not self.REDIS_URL:
             self.REDIS_URL = _parse_str("REDIS_URL") or None
 

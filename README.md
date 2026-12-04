@@ -308,7 +308,9 @@ docker compose up -d --build
 | `OTEL_ENABLED` | `false` | Enable OpenTelemetry tracing exporter |
 | `PORT` | `8000` | Server listening port |
 | `POSTGRES_DB` | `"tripmate_db"` | PostgreSQL database name |
+| `POSTGRES_HOST` | `"localhost"` | PostgreSQL server hostname (`postgres` in Docker Compose) |
 | `POSTGRES_PASSWORD` | `"postgres"` | PostgreSQL database password |
+| `POSTGRES_PORT` | `5432` | PostgreSQL server port |
 | `POSTGRES_USER` | `"postgres"` | PostgreSQL database username |
 | `RATE_LIMIT_REQUESTS` | `30` | Requests allowed per sliding window |
 | `RATE_LIMIT_WINDOW_SECONDS` | `60` | Duration of sliding rate limit window in seconds |

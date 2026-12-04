@@ -37,7 +37,24 @@ def run_migrations_up(revision: str = "head", db_url: Optional[str] = None) -> D
     """Runs database migrations forward to the target revision (defaults to 'head')."""
     try:
         config = get_alembic_config(db_url)
-        command.upgrade(config, revision)
+        raw_url = db_url or get_formatted_db_url() or settings.DATABASE_URL
+        lock_id = 72839105
+        if raw_url:
+            try:
+                import psycopg
+
+                with psycopg.connect(raw_url, connect_timeout=5, autocommit=True) as lock_conn:
+                    with lock_conn.cursor() as cur:
+                        cur.execute("SELECT pg_advisory_lock(%s)", (lock_id,))
+                    try:
+                        command.upgrade(config, revision)
+                    finally:
+                        with lock_conn.cursor() as cur:
+                            cur.execute("SELECT pg_advisory_unlock(%s)", (lock_id,))
+            except ImportError:
+                command.upgrade(config, revision)
+        else:
+            command.upgrade(config, revision)
         return {
             "success": True,
             "revision": revision,

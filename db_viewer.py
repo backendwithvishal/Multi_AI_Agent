@@ -15,6 +15,7 @@ import os
 import sys
 from pathlib import Path
 from typing import Any, List, Tuple
+from urllib.parse import quote, quote_plus
 
 from dotenv import load_dotenv
 
@@ -31,9 +32,14 @@ except ImportError:
 
 def get_db_url() -> str:
     url = os.getenv("DATABASE_URL", "").strip()
-    if not url:
-        return "postgresql://postgres:postgres@localhost:5432/tripmate_db"
-    return url
+    if url:
+        return url
+    user = os.getenv("POSTGRES_USER", "postgres").strip() or "postgres"
+    password = os.getenv("POSTGRES_PASSWORD", "postgres")
+    host = os.getenv("POSTGRES_HOST", "localhost").strip() or "localhost"
+    port = os.getenv("POSTGRES_PORT", "5432").strip() or "5432"
+    db = os.getenv("POSTGRES_DB", "tripmate_db").strip() or "tripmate_db"
+    return f"postgresql://{quote_plus(user)}:{quote_plus(password)}@{host}:{port}/{quote(db, safe='')}"
 
 
 def get_connection():

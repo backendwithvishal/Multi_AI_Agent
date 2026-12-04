@@ -23,10 +23,12 @@ COPY --from=ghcr.io/astral-sh/uv:0.5.29@sha256:88d7b48fc9f17462c82b5482e497af250
 COPY requirements.lock .
 RUN pip install --no-cache-dir --require-hashes -r requirements.lock --prefix=/install
 
-# Pre-cache AviationStack MCP tool at build time so runtime requires zero internet downloads
-ENV UV_TOOL_DIR=/install/share/uv/tools \
-    UV_TOOL_BIN_DIR=/install/bin
-RUN uv tool install --no-cache aviationstack-mcp
+# Pre-cache AviationStack MCP tool at build time so runtime requires zero internet downloads.
+# Use a fixed /opt/uv prefix shared identically across builder and runner so symlinks & venv paths stay valid.
+ENV UV_TOOL_DIR=/opt/uv/tools \
+    UV_TOOL_BIN_DIR=/opt/uv/bin \
+    UV_PYTHON_INSTALL_DIR=/opt/uv/python
+RUN uv tool install --no-cache --python 3.13 aviationstack-mcp
 
 # ==============================================================================
 # Stage 2: Minimal Hardened Production Runtime (No compiler, No git, No curl)
@@ -37,9 +39,10 @@ WORKDIR /app
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
-    PATH="/usr/local/bin:${PATH}" \
-    UV_TOOL_DIR=/home/appuser/.local/share/uv/tools \
-    UV_TOOL_BIN_DIR=/usr/local/bin
+    PATH="/opt/uv/bin:/usr/local/bin:${PATH}" \
+    UV_TOOL_DIR=/opt/uv/tools \
+    UV_TOOL_BIN_DIR=/opt/uv/bin \
+    UV_PYTHON_INSTALL_DIR=/opt/uv/python
 
 # Install runtime utilities: tini for PID 1 signal reaping, libpq5 for PostgreSQL
 RUN apt-get update && apt-get install -y --no-install-recommends \
@@ -50,15 +53,15 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 # Copy uv/uvx binaries from pinned official image
 COPY --from=ghcr.io/astral-sh/uv:0.5.29@sha256:88d7b48fc9f17462c82b5482e497af250d337f3f14e1ac97c16e68eba49b651e /uv /uvx /usr/local/bin/
 
-# Copy python dependencies and cached tools from builder
+# Copy python dependencies and pre-installed uv tools from builder
 COPY --from=builder /install /usr/local
+COPY --from=builder /opt/uv /opt/uv
 
-# Create non-root system user and prepare home directory for pre-cached uv tools
+# Create non-root system user and prepare home/tool permissions
 RUN groupadd -g 10001 appgroup && \
     useradd -u 10001 -g appgroup -m -s /bin/bash appuser && \
     mkdir -p /home/appuser/.local/share/uv/tools && \
-    cp -r /usr/local/share/uv/tools/* /home/appuser/.local/share/uv/tools/ 2>/dev/null || true && \
-    chown -R appuser:appgroup /home/appuser /app
+    chown -R appuser:appgroup /home/appuser /app /opt/uv
 
 # Copy application source code
 COPY --chown=appuser:appgroup . /app

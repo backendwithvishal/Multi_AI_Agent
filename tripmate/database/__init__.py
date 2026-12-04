@@ -359,14 +359,6 @@ def check_db_health() -> Dict[str, Any]:
         }
 
     pool = get_db_pool()
-    # In dev or test mode, if the connection pool is not active, return disabled immediately
-    # to avoid blocking on unresponsive network hosts.
-    if (settings.is_dev or settings.is_test) and pool is None:
-        return {
-            "status": "disabled",
-            "message": "Database pool not connected. Running in memory fallback mode.",
-            "connected": False,
-        }
 
     try:
         if pool and not pool.closed:
@@ -414,10 +406,30 @@ def setup_checkpoint_tables(db_url: Optional[str] = None) -> bool:
     url = db_url or get_formatted_db_url()
     if not url or not psycopg or not PostgresSaver:
         return False
+    lock_id = 72839104
     try:
         with psycopg.connect(url, connect_timeout=2, autocommit=True, row_factory=dict_row) as sync_conn:
-            sync_saver = PostgresSaver(sync_conn)
-            sync_saver.setup()
+            # Poll pg_try_advisory_lock instead of blocking on pg_advisory_lock because
+            # PostgresSaver.setup() executes CREATE INDEX CONCURRENTLY, which waits for
+            # all concurrent active statements/virtual transactions and would otherwise deadlock.
+            acquired = False
+            deadline = time.monotonic() + 15.0
+            while time.monotonic() < deadline:
+                with sync_conn.cursor() as cur:
+                    cur.execute("SELECT pg_try_advisory_lock(%s) AS locked", (lock_id,))
+                    row = cur.fetchone()
+                    if row and row.get("locked"):
+                        acquired = True
+                        break
+                time.sleep(0.1)
+            if not acquired:
+                raise TimeoutError("Timed out waiting for checkpoint setup advisory lock")
+            try:
+                sync_saver = PostgresSaver(sync_conn)
+                sync_saver.setup()
+            finally:
+                with sync_conn.cursor() as cur:
+                    cur.execute("SELECT pg_advisory_unlock(%s)", (lock_id,))
         logger.info("[Checkpointer] Explicit PostgreSQL checkpoint tables verified and ready.")
         return True
     except Exception as exc:
@@ -474,9 +486,9 @@ def initialize_checkpointer():
     if not is_dev:
         if db_url:
             raise RuntimeError("Production startup failed: PostgreSQL checkpointer initialization failed.")
-        logger.warning(
-            "DATABASE_URL not configured in production mode. "
-            "Falling back to MemorySaver (thread state will not persist across container restarts)."
+        raise RuntimeError(
+            "Production/Non-dev startup failed: DATABASE_URL is not configured. "
+            "PostgreSQL is required outside development mode."
         )
 
     return MemorySaver() if MemorySaver else None
