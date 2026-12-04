@@ -10,12 +10,33 @@ from tripmate.tasks.queue import task_queue
 router = APIRouter(tags=["System Health & Diagnostics"])
 
 
+def _format_db_status(db_health: dict) -> dict:
+    """Normalizes internal DB health dict into public status without leaking secrets."""
+    is_connected = bool(
+        db_health.get("connected")
+        if "connected" in db_health
+        else db_health.get("status") in ("healthy", "connected")
+    )
+    if is_connected:
+        return {
+            "status": "connected",
+            "connected": True,
+            "message": db_health.get("message", "PostgreSQL database connection active"),
+        }
+    return {
+        "status": db_health.get("status", "unhealthy"),
+        "connected": False,
+        "error": db_health.get("error") or db_health.get("message") or "Database is not connected.",
+    }
+
+
 @router.get(
     "/health",
     summary="Detailed Health Telemetry",
     description="Returns detailed backend telemetry, feature list, and cache metrics.",
 )
 async def health_telemetry(request: Request):
+    db_status = _format_db_status(check_db_health())
     return {
         "status": "ok",
         "service": settings.APP_NAME,
@@ -36,7 +57,7 @@ async def health_telemetry(request: Request):
             "redis_hybrid_caching",
             "async_task_worker_queue",
         ],
-        "database": check_db_health(),
+        "database": db_status,
         "cache_stats": hybrid_cache.get_stats(),
         "task_queue": task_queue.get_stats(),
         "circuit_breakers": {
@@ -63,18 +84,17 @@ async def liveness_probe():
     description="Readiness probe verifying database and cache connectivity and configuration readiness.",
 )
 async def readiness_probe(response: Response):
-    db_health = check_db_health()
+    db_health = _format_db_status(check_db_health())
     cache_ping = await hybrid_cache.ping()
     is_ready = True
     reasons = []
 
-    if db_health.get("status") == "unhealthy":
+    if not db_health.get("connected"):
         is_ready = False
-        reasons.append("Database connection probe failed.")
-    if not cache_ping and settings.REDIS_URL and not settings.FAIL_OPEN_REDIS:
-        if settings.APP_ENV == "production" or not getattr(hybrid_cache, "in_memory", None):
-            is_ready = False
-            reasons.append("Redis cache connection probe failed.")
+        reasons.append(db_health.get("error") or "Database is not connected.")
+    if not cache_ping:
+        is_ready = False
+        reasons.append("Redis cache is not connected.")
 
     if not is_ready:
         response.status_code = status.HTTP_503_SERVICE_UNAVAILABLE

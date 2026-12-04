@@ -14,8 +14,8 @@ import os
 from importlib.metadata import PackageNotFoundError
 from importlib.metadata import version as _pkg_version
 from pathlib import Path
-from typing import List, Optional, Union
-from urllib.parse import quote, quote_plus
+from typing import Dict, List, Optional, Union
+from urllib.parse import quote, quote_plus, urlsplit
 
 from dotenv import load_dotenv
 from pydantic import Field, field_validator
@@ -182,14 +182,15 @@ class Settings(BaseSettings):
     LANGCHAIN_PROJECT: str = "tripmate-ai"
     LANGCHAIN_ENDPOINT: str = "https://api.smith.langchain.com"
 
-    # Datastore URLs & Credentials
+    # Datastore URLs & Credentials (single source of truth; no hardcoded DB credential defaults)
     DATABASE_URL: Optional[str] = None
     REDIS_URL: Optional[str] = None
     POSTGRES_HOST: Optional[str] = None
     POSTGRES_PORT: int = 5432
-    POSTGRES_USER: str = "postgres"
-    POSTGRES_PASSWORD: str = "postgres"
-    POSTGRES_DB: str = "tripmate_db"
+    POSTGRES_USER: Optional[str] = None
+    POSTGRES_PASSWORD: Optional[str] = None
+    POSTGRES_DB: Optional[str] = None
+    ALLOW_MEMORY_FALLBACK: bool = False
 
     # Performance & Rate Limits
     CACHE_TTL_SECONDS: int = 3600
@@ -345,16 +346,20 @@ class Settings(BaseSettings):
             self.POSTGRES_HOST = _parse_str("POSTGRES_HOST") or None
         if "POSTGRES_PORT" in os.environ:
             self.POSTGRES_PORT = _parse_int("POSTGRES_PORT", self.POSTGRES_PORT)
-        if self.POSTGRES_HOST and self.POSTGRES_USER and self.POSTGRES_DB:
-            # Build or re-encode URL when POSTGRES_HOST is explicitly set (e.g. Docker Compose)
-            # so passwords containing '@', ':', '/', '#', '%', etc. are safely percent-encoded.
-            raw_pwd = self.POSTGRES_PASSWORD or ""
-            raw_pair = f":{raw_pwd}@{self.POSTGRES_HOST}"
-            if not self.DATABASE_URL or (raw_pwd and raw_pair in self.DATABASE_URL):
-                self.DATABASE_URL = (
-                    f"postgresql://{quote_plus(self.POSTGRES_USER)}:{quote_plus(raw_pwd)}"
-                    f"@{self.POSTGRES_HOST}:{self.POSTGRES_PORT}/{quote(self.POSTGRES_DB, safe='')}"
-                )
+        if not self.POSTGRES_USER:
+            self.POSTGRES_USER = _parse_str("POSTGRES_USER") or None
+        if not self.POSTGRES_PASSWORD:
+            self.POSTGRES_PASSWORD = _parse_str("POSTGRES_PASSWORD") or None
+        if not self.POSTGRES_DB:
+            self.POSTGRES_DB = _parse_str("POSTGRES_DB") or None
+        if "ALLOW_MEMORY_FALLBACK" in os.environ:
+            self.ALLOW_MEMORY_FALLBACK = _parse_bool("ALLOW_MEMORY_FALLBACK", self.ALLOW_MEMORY_FALLBACK)
+
+        explicit_empty_test_db = (
+            self.is_test and not os.getenv("RUN_LIVE_DB_TESTS") and os.getenv("DATABASE_URL") == ""
+        )
+        if not explicit_empty_test_db and not self.DATABASE_URL:
+            self.DATABASE_URL = self.build_database_url()
         if not self.REDIS_URL:
             self.REDIS_URL = _parse_str("REDIS_URL") or None
 
@@ -390,6 +395,36 @@ class Settings(BaseSettings):
         if not self.CAPTURE_PROMPTS:
             os.environ["LANGCHAIN_HIDE_INPUTS"] = "true"
             os.environ["LANGCHAIN_HIDE_OUTPUTS"] = "true"
+
+    def build_database_url(self) -> Optional[str]:
+        """Builds a percent-encoded PostgreSQL URL from separate POSTGRES_* fields."""
+        if not (self.POSTGRES_HOST and self.POSTGRES_USER and self.POSTGRES_PASSWORD and self.POSTGRES_DB):
+            return None
+        return (
+            f"postgresql://{quote_plus(self.POSTGRES_USER)}:{quote_plus(self.POSTGRES_PASSWORD)}"
+            f"@{self.POSTGRES_HOST}:{self.POSTGRES_PORT}/{quote(self.POSTGRES_DB, safe='')}"
+        )
+
+    def get_db_target_summary(self) -> Dict[str, str]:
+        """Returns non-secret DB target metadata (host, port, user, database) for diagnostics."""
+        host = self.POSTGRES_HOST or "unset"
+        port = str(self.POSTGRES_PORT)
+        user = self.POSTGRES_USER or "unset"
+        database = self.POSTGRES_DB or "unset"
+        if self.DATABASE_URL:
+            try:
+                parsed = urlsplit(self.DATABASE_URL)
+                if parsed.hostname:
+                    host = parsed.hostname
+                if parsed.port:
+                    port = str(parsed.port)
+                if parsed.username:
+                    user = parsed.username
+                if parsed.path and parsed.path.lstrip("/"):
+                    database = parsed.path.lstrip("/")
+            except Exception:
+                pass
+        return {"host": host, "port": port, "user": user, "database": database}
 
     @property
     def is_production(self) -> bool:

@@ -15,12 +15,13 @@ import os
 import sys
 from pathlib import Path
 from typing import Any, List, Tuple
-from urllib.parse import quote, quote_plus
 
 from dotenv import load_dotenv
 
 BASE_DIR = Path(__file__).resolve().parent
 load_dotenv(BASE_DIR / ".env", override=True)
+
+from tripmate.config.settings import settings
 
 try:
     import psycopg
@@ -31,15 +32,15 @@ except ImportError:
 
 
 def get_db_url() -> str:
-    url = os.getenv("DATABASE_URL", "").strip()
-    if url:
-        return url
-    user = os.getenv("POSTGRES_USER", "postgres").strip() or "postgres"
-    password = os.getenv("POSTGRES_PASSWORD", "postgres")
-    host = os.getenv("POSTGRES_HOST", "localhost").strip() or "localhost"
-    port = os.getenv("POSTGRES_PORT", "5432").strip() or "5432"
-    db = os.getenv("POSTGRES_DB", "tripmate_db").strip() or "tripmate_db"
-    return f"postgresql://{quote_plus(user)}:{quote_plus(password)}@{host}:{port}/{quote(db, safe='')}"
+    url = settings.DATABASE_URL or settings.build_database_url()
+    if not url:
+        target = settings.get_db_target_summary()
+        print(
+            "[ERROR] Database connection settings are not configured "
+            f"(host={target['host']}, port={target['port']}, user={target['user']}, database={target['database']})."
+        )
+        sys.exit(1)
+    return url
 
 
 def get_connection():

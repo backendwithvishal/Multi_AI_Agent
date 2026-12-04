@@ -41,6 +41,7 @@ evaluation/
 tests/
 docs/
 scripts/
+!scripts/db_preflight.py
 docker-compose*.yml
 Dockerfile*
 README.md

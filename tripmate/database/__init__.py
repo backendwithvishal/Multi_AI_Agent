@@ -1,8 +1,10 @@
 import asyncio
 import logging
 import os
+import re
 import time
-from typing import Any, Dict, Iterator, Optional, Sequence
+from typing import Any, Dict, Iterator, Optional, Sequence, Tuple
+from urllib.parse import urlsplit
 
 logger = logging.getLogger("tripmate.database")
 
@@ -202,6 +204,64 @@ def get_formatted_db_url() -> Optional[str]:
     return f"{url}{separator}sslmode=require"
 
 
+def _sanitize_db_error(exc: Exception) -> str:
+    """Returns a concise database error message with credentials and URLs redacted."""
+    msg = str(exc)
+    msg = re.sub(r"postgres(?:ql)?://[^\s'\"@]+@", "postgresql://[REDACTED]@", msg, flags=re.IGNORECASE)
+    if settings.POSTGRES_PASSWORD:
+        msg = msg.replace(settings.POSTGRES_PASSWORD, "[REDACTED]")
+    return msg
+
+
+def _format_db_target(url: Optional[str] = None) -> str:
+    """Formats non-secret DB target fields (host, port, user, database) for error messages."""
+    summary = settings.get_db_target_summary()
+    if url:
+        try:
+            parsed = urlsplit(url)
+            if parsed.hostname:
+                summary["host"] = parsed.hostname
+            if parsed.port:
+                summary["port"] = str(parsed.port)
+            if parsed.username:
+                summary["user"] = parsed.username
+            if parsed.path and parsed.path.lstrip("/"):
+                summary["database"] = parsed.path.lstrip("/")
+        except Exception:
+            pass
+    return (
+        f"host={summary['host']!r}, port={summary['port']}, "
+        f"user={summary['user']!r}, database={summary['database']!r}"
+    )
+
+
+def _connect_with_retry(
+    url: str,
+    retry_delays: Tuple[float, ...] = (2.0, 4.0, 8.0, 16.0),
+) -> None:
+    """Tests PostgreSQL connectivity with exponential backoff (5 attempts over ~30s by default)."""
+    delays = () if settings.is_test else retry_delays
+    total_attempts = 1 + len(delays)
+    last_exc: Optional[Exception] = None
+    for attempt in range(1, total_attempts + 1):
+        try:
+            with psycopg.connect(url, connect_timeout=3) as test_conn:
+                with test_conn.cursor() as cur:
+                    cur.execute("SELECT 1;")
+            return
+        except Exception as exc:
+            last_exc = exc
+            if attempt < total_attempts:
+                wait_s = delays[attempt - 1]
+                logger.warning(
+                    f"PostgreSQL connection attempt {attempt}/{total_attempts} failed "
+                    f"({_format_db_target(url)}): {_sanitize_db_error(exc)}. Retrying in {wait_s:.0f}s..."
+                )
+                time.sleep(wait_s)
+    if last_exc is not None:
+        raise last_exc
+
+
 def get_db_pool() -> Optional[Any]:
     """Returns singleton thread-safe ConnectionPool for synchronous application operations."""
     global _db_pool, _db_pool_init_attempted
@@ -217,13 +277,19 @@ def get_db_pool() -> Optional[Any]:
     url = get_formatted_db_url()
     if not url or not psycopg or not ConnectionPool:
         _db_pool_init_attempted = True
-        return None
+        if settings.ALLOW_MEMORY_FALLBACK:
+            logger.warning(
+                f"PostgreSQL configuration missing ({_format_db_target(url)}). "
+                "Using in-memory store because ALLOW_MEMORY_FALLBACK=true."
+            )
+            return None
+        raise RuntimeError(
+            f"Database startup failed: PostgreSQL is not configured ({_format_db_target(url)}) "
+            "and ALLOW_MEMORY_FALLBACK=false."
+        )
 
     try:
-        # Quick connectivity test with connect_timeout so we don't stall dev/test runs
-        with psycopg.connect(url, connect_timeout=2) as test_conn:
-            with test_conn.cursor() as cur:
-                cur.execute("SELECT 1;")
+        _connect_with_retry(url)
 
         _db_pool = ConnectionPool(
             url,
@@ -238,11 +304,18 @@ def get_db_pool() -> Optional[Any]:
         return _db_pool
     except Exception as exc:
         _db_pool_init_attempted = True
-        if settings.is_production:
-            logger.error(f"Failed to initialize database connection pool in production: {exc}")
-            raise
-        logger.info(f"Database connection pool unavailable ({exc}). Using in-memory store for development.")
-        return None
+        sanitized = _sanitize_db_error(exc)
+        if settings.ALLOW_MEMORY_FALLBACK:
+            logger.warning(
+                f"Database connection pool unavailable ({_format_db_target(url)}: {sanitized}). "
+                "Using in-memory store because ALLOW_MEMORY_FALLBACK=true."
+            )
+            return None
+        logger.error(f"Failed to initialize database connection pool ({_format_db_target(url)}): {sanitized}")
+        raise RuntimeError(
+            f"Database startup failed for {_format_db_target(url)} "
+            f"(ALLOW_MEMORY_FALLBACK=false): {sanitized}"
+        ) from exc
 
 
 def get_async_engine() -> Optional[Any]:
@@ -354,49 +427,52 @@ def check_db_health() -> Dict[str, Any]:
     if not url or not psycopg:
         return {
             "status": "disabled",
-            "message": "DATABASE_URL not configured. Development mode using in-memory store.",
+            "message": "PostgreSQL is not configured.",
+            "error": "Database connection settings are missing.",
             "connected": False,
         }
 
-    pool = get_db_pool()
+    pool = _db_pool if (_db_pool is not None and not _db_pool.closed) else None
 
     try:
-        if pool and not pool.closed:
-            with pool.connection(timeout=2.0) as conn:
-                with conn.cursor() as cur:
-                    cur.execute("SELECT 1 AS alive")
-                    res = cur.fetchone()
-                    if not res or res.get("alive") != 1:
-                        return {
-                            "status": "unhealthy",
-                            "message": "Database query probe failed",
-                            "connected": False,
-                        }
+        if pool is not None:
+            try:
+                with pool.connection(timeout=2.0) as conn:
+                    with conn.cursor() as cur:
+                        cur.execute("SELECT 1 AS alive")
+                        res = cur.fetchone()
+                        if res and res.get("alive") == 1:
+                            return {
+                                "status": "healthy",
+                                "message": "PostgreSQL database connection active and pool verified",
+                                "connected": True,
+                            }
+            except Exception:
+                # If a pooled socket went stale after a DB restart, confirm via a fresh short connect
+                pass
+
+        with psycopg.connect(url, connect_timeout=2, row_factory=dict_row) as conn:
+            with conn.cursor() as cur:
+                cur.execute("SELECT 1 AS alive")
+                res = cur.fetchone()
+                if not res or res.get("alive") != 1:
                     return {
-                        "status": "healthy",
-                        "message": "PostgreSQL database connection active and pool verified",
-                        "connected": True,
+                        "status": "unhealthy",
+                        "message": "Database query probe failed",
+                        "error": "Database query probe failed",
+                        "connected": False,
                     }
-        else:
-            with psycopg.connect(url, connect_timeout=2, row_factory=dict_row) as conn:
-                with conn.cursor() as cur:
-                    cur.execute("SELECT 1 AS alive")
-                    res = cur.fetchone()
-                    if not res or res.get("alive") != 1:
-                        return {
-                            "status": "unhealthy",
-                            "message": "Database query probe failed",
-                            "connected": False,
-                        }
-                    return {
-                        "status": "healthy",
-                        "message": "PostgreSQL database connection active",
-                        "connected": True,
-                    }
+                return {
+                    "status": "healthy",
+                    "message": "PostgreSQL database connection active",
+                    "connected": True,
+                }
     except Exception as exc:
+        err_msg = _sanitize_db_error(exc)
         return {
             "status": "unhealthy",
-            "message": f"Database connection probe failed: {exc}",
+            "message": f"Database connection probe failed: {err_msg}",
+            "error": err_msg,
             "connected": False,
         }
 
@@ -438,14 +514,13 @@ def setup_checkpoint_tables(db_url: Optional[str] = None) -> bool:
 
 
 def initialize_checkpointer():
-    """Initializes workflow checkpointer with strict production fail-fast rules.
+    """Initializes workflow checkpointer with explicit fallback control and startup retry.
 
     Rules:
     - In test mode, fallback to MemorySaver for fast unit testing unless RUN_LIVE_DB_TESTS is set.
-    - In production or any environment where ENV != 'dev', PostgreSQL is strictly required.
-      If PostgresSaver cannot initialize, fail startup with RuntimeError.
-    - MemorySaver is ONLY permitted when ENV='dev' (or development).
-    - Connection pool is configured with min/max size, timeout, and health checks.
+    - Outside test mode, MemorySaver fallback is ONLY permitted when ALLOW_MEMORY_FALLBACK=true.
+    - When ALLOW_MEMORY_FALLBACK=false (default) and PostgreSQL is unreachable or unconfigured,
+      fail startup loudly with a clear error naming host, port, user, and database (never password).
     """
     global checkpointer_pool
 
@@ -453,12 +528,11 @@ def initialize_checkpointer():
         return MemorySaver() if MemorySaver else None
 
     db_url = get_formatted_db_url()
-    is_dev = (
-        settings.ENV in ("dev", "development") or settings.APP_ENV in ("dev", "development") or settings.is_test
-    ) and not settings.is_production
+    target = _format_db_target(db_url)
 
     if db_url and psycopg and PostgresSaver and ConnectionPool:
         try:
+            _connect_with_retry(db_url)
             setup_checkpoint_tables(db_url)
 
             checkpointer_pool = ConnectionPool(
@@ -477,21 +551,29 @@ def initialize_checkpointer():
             logger.info("PostgresSaver checkpointer successfully initialized with connection pool health checks.")
             return pg_checkpointer
         except Exception as exc:
-            if not is_dev:
-                raise RuntimeError(
-                    f"Production/Non-dev startup failed: PostgreSQL checkpointer initialization error: {exc}"
+            sanitized = _sanitize_db_error(exc)
+            if settings.ALLOW_MEMORY_FALLBACK:
+                logger.warning(
+                    f"PostgreSQL connection failed ({target}: {sanitized}). "
+                    "Falling back to MemorySaver because ALLOW_MEMORY_FALLBACK=true."
                 )
-            logger.warning(f"PostgreSQL connection failed ({exc}). Falling back to MemorySaver for development.")
+                return MemorySaver() if MemorySaver else None
+            raise RuntimeError(
+                f"Production/Non-dev startup failed: PostgreSQL checkpointer initialization error "
+                f"for {target} (ALLOW_MEMORY_FALLBACK=false): {sanitized}"
+            ) from exc
 
-    if not is_dev:
-        if db_url:
-            raise RuntimeError("Production startup failed: PostgreSQL checkpointer initialization failed.")
-        raise RuntimeError(
-            "Production/Non-dev startup failed: DATABASE_URL is not configured. "
-            "PostgreSQL is required outside development mode."
+    if settings.ALLOW_MEMORY_FALLBACK:
+        logger.warning(
+            f"PostgreSQL configuration missing ({target}). "
+            "Falling back to MemorySaver because ALLOW_MEMORY_FALLBACK=true."
         )
+        return MemorySaver() if MemorySaver else None
 
-    return MemorySaver() if MemorySaver else None
+    raise RuntimeError(
+        f"Production/Non-dev startup failed: PostgreSQL checkpointer cannot start because "
+        f"database settings are missing ({target}) and ALLOW_MEMORY_FALLBACK=false."
+    )
 
 
 def close_checkpointer():

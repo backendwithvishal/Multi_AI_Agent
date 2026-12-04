@@ -314,6 +314,10 @@ class DataStore(metaclass=SingletonMeta):
             try:
                 with pool.connection() as conn:
                     with conn.cursor() as cur:
+                        cur.execute("SELECT to_regclass('public.users') AS tbl;")
+                        tbl_row = cur.fetchone()
+                        if not tbl_row or not tbl_row.get("tbl"):
+                            return
                         now = datetime.now(timezone.utc)
                         cur.execute(
                             """
@@ -358,6 +362,10 @@ class DataStore(metaclass=SingletonMeta):
             try:
                 with pool.connection() as conn:
                     with conn.cursor() as cur:
+                        cur.execute("SELECT to_regclass('public.users') AS tbl;")
+                        tbl_row = cur.fetchone()
+                        if not tbl_row or not tbl_row.get("tbl"):
+                            return
                         now = datetime.now(timezone.utc)
                         hashed_suffix = uuid.uuid5(uuid.NAMESPACE_DNS, user_id).hex[:16]
                         cur.execute(

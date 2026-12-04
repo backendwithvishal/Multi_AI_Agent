@@ -253,6 +253,7 @@ docker compose up -d --build
 |:---|:---|:---|
 | `ADMIN_REGISTRATION_SECRET` | `""` | Secret token required to register admin accounts |
 | `ALLOWED_ORIGINS` | `["http://localhost:3000"]` | Permitted CORS origins |
+| `ALLOW_MEMORY_FALLBACK` | `false` | Allow `MemorySaver` / in-memory fallback when PostgreSQL is unavailable |
 | `API_KEY` | `""` | Root service authorization key |
 | `APP_ENV` | `"development"` | Environment name: `development`, `production`, `test` |
 | `APP_NAME` | `"Multi-AI-Agent"` | Service display name |
@@ -340,6 +341,19 @@ docker compose up -d --build
 | **`OPENWEATHER_API_KEY`** | Optional | Live weather reports. Falls back to seasonal estimations when omitted. |
 | **`AVIATIONSTACK_API_KEY`** | Optional | Live flight tracker. Falls back to simulated airline schedules when omitted. |
 | **`LANGCHAIN_API_KEY`** | Optional | LangSmith distributed tracing. Disabled by default (`LANGCHAIN_TRACING_V2=false`). |
+
+---
+
+## Database troubleshooting
+
+- **Single source of truth:** All PostgreSQL settings (`POSTGRES_HOST`, `POSTGRES_PORT`, `POSTGRES_USER`, `POSTGRES_PASSWORD`, `POSTGRES_DB`, plus `ALLOW_MEMORY_FALLBACK`) are defined once in `.env` (template in `.env.example`). Both the `postgres` and `app` services in `docker-compose.yml` / `docker-compose.prod.yml` read these exact variables, and `tripmate/config/settings.py` builds the percent-encoded connection URL from them in one place.
+- **Why changing credentials in `.env` does not update an existing volume:** The official PostgreSQL Docker image only reads `POSTGRES_USER`, `POSTGRES_PASSWORD`, and `POSTGRES_DB` during initial cluster creation (`initdb`) when the data volume is empty. Subsequent container starts reuse the existing cluster in `postgres_data` and ignore changed environment credentials.
+- **Resetting the dev database volume:** To apply changed `POSTGRES_USER`, `POSTGRES_PASSWORD`, or `POSTGRES_DB` values locally, recreate the stack and volume (this deletes local dev DB data):
+  ```powershell
+  docker compose down -v
+  docker compose up --build
+  ```
+- **Manual preflight check:** Run `python scripts/db_preflight.py` (or `docker compose exec app python scripts/db_preflight.py`) to verify env presence, TCP reachability, credentials (`SELECT 1`), required tables, and Redis connectivity.
 
 ---
 

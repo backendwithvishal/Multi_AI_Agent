@@ -66,6 +66,7 @@ class SystemStatusResponse(BaseModel):
     agent_registry: List[str]
     model_tiers: Dict[str, bool]
     cache_backend: str
+    database: Dict[str, Any] = Field(default_factory=dict)
 
 
 # =========================================================

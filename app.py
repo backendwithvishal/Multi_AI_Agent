@@ -98,25 +98,30 @@ async def lifespan(app: FastAPI):
             else:
                 logger.warning(f"[STARTUP WARNING] {exc}")
 
-        # Initialize and apply database migrations if PostgreSQL is configured and accessible
-        from tripmate.database import close_db_pools, get_db_pool, get_formatted_db_url
+        # Initialize and apply database migrations
+        from tripmate.database import get_db_pool, get_formatted_db_url
+        from tripmate.database.preflight import run_preflight_checks
 
-        if get_formatted_db_url():
-            try:
-                if get_db_pool():
-                    from tripmate.database.migrator import run_migrations_up
-                    from tripmate.database.store import store
+        pool = get_db_pool()
+        if pool:
+            from tripmate.database.migrator import run_migrations_up
+            from tripmate.database.store import store
 
-                    mig_res = run_migrations_up("head")
-                    if mig_res.get("success"):
-                        logger.info("PostgreSQL database migrations verified and up to date.")
-                    else:
-                        logger.warning(f"Database migration notice on startup: {mig_res.get('error')}")
-                    store._seed_initial_data()
-                else:
-                    logger.info("Database pool not active; skipping startup migration run.")
-            except Exception as exc:
-                logger.warning(f"Notice during database initialization on startup: {exc}")
+            mig_res = run_migrations_up("head")
+            if mig_res.get("success"):
+                logger.info("PostgreSQL database migrations verified and up to date.")
+            else:
+                err_msg = f"Database migration failed on startup: {mig_res.get('error')}"
+                if not settings.ALLOW_MEMORY_FALLBACK:
+                    raise RuntimeError(err_msg)
+                logger.warning(err_msg)
+            store._seed_initial_data()
+        elif get_formatted_db_url() and not settings.ALLOW_MEMORY_FALLBACK:
+            raise RuntimeError("Database pool failed to initialize and ALLOW_MEMORY_FALLBACK=false.")
+        else:
+            logger.warning("Database pool not active; ALLOW_MEMORY_FALLBACK=true so running in memory fallback mode.")
+
+        run_preflight_checks(print_report=True)
 
         # Initialize persistent MCP client manager
         try:

@@ -25,10 +25,14 @@ target_metadata = None
 
 
 def get_sqlalchemy_url() -> str:
-    """Derives SQLAlchemy-compatible PostgreSQL connection URL."""
-    raw_url = get_formatted_db_url() or settings.DATABASE_URL
+    """Derives SQLAlchemy-compatible PostgreSQL connection URL from settings."""
+    raw_url = get_formatted_db_url() or settings.DATABASE_URL or settings.build_database_url()
     if not raw_url:
-        return "postgresql+psycopg://postgres:postgres@localhost:5432/tripmate_db"
+        target = settings.get_db_target_summary()
+        raise RuntimeError(
+            "Database URL is not configured for Alembic migrations "
+            f"(host={target['host']}, port={target['port']}, user={target['user']}, database={target['database']})."
+        )
 
     # Format driver for SQLAlchemy
     if raw_url.startswith("postgres://"):

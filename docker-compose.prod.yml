@@ -25,12 +25,13 @@ services:
     environment:
       - APP_ENV=production
       - LOG_LEVEL=INFO
-      - POSTGRES_HOST=postgres
-      - POSTGRES_PORT=5432
-      - POSTGRES_USER=${POSTGRES_USER:-postgres}
+      - POSTGRES_HOST=${POSTGRES_HOST:?Required POSTGRES_HOST}
+      - POSTGRES_PORT=${POSTGRES_PORT:?Required POSTGRES_PORT}
+      - POSTGRES_USER=${POSTGRES_USER:?Required POSTGRES_USER}
       - POSTGRES_PASSWORD=${POSTGRES_PASSWORD:?Required POSTGRES_PASSWORD}
-      - POSTGRES_DB=${POSTGRES_DB:-tripmate_db}
-      - DATABASE_URL=postgresql://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:?Required POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-tripmate_db}
+      - POSTGRES_DB=${POSTGRES_DB:?Required POSTGRES_DB}
+      - ALLOW_MEMORY_FALLBACK=${ALLOW_MEMORY_FALLBACK:-false}
+      - DATABASE_URL=
       - REDIS_URL=redis://redis:6379/0
       - TRUSTED_PROXIES=127.0.0.1,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16
     deploy:
@@ -64,9 +65,9 @@ services:
       - SETGID
       - DAC_OVERRIDE
     environment:
-      - POSTGRES_USER=${POSTGRES_USER:-postgres}
+      - POSTGRES_USER=${POSTGRES_USER:?Required POSTGRES_USER}
       - POSTGRES_PASSWORD=${POSTGRES_PASSWORD:?Required POSTGRES_PASSWORD}
-      - POSTGRES_DB=${POSTGRES_DB:-tripmate_db}
+      - POSTGRES_DB=${POSTGRES_DB:?Required POSTGRES_DB}
       - LANG=C
       - LC_ALL=C
       - POSTGRES_INITDB_ARGS=--locale=C --encoding=UTF-8 --auth-local=scram-sha-256 --auth-host=scram-sha-256
@@ -74,7 +75,7 @@ services:
     volumes:
       - postgres_data_prod:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-postgres} -d ${POSTGRES_DB:-tripmate_db}"]
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:?Required POSTGRES_USER} -d ${POSTGRES_DB:?Required POSTGRES_DB}"]
       interval: 10s
       timeout: 5s
       retries: 5
